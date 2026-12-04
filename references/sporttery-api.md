@@ -11,6 +11,7 @@
 | uniform-calculator | `/uniform/football/getMatchCalculatorV1.qry` | `channel=c&poolCode=hhad,had,crs` | 在售比赛 + 胜平负、让球、比分固定奖金 |
 | jc-calculator | `/jc/football/getMatchCalculatorV1.qry` | 同上 | 同上（旧路径，目前仍可用） |
 | uniform-matchlist | `/uniform/football/getMatchListV1.qry` | `clientCode=3001` | 赛程列表，奖金在 `oddsList` 里，没有比分奖金 |
+| uniform-result | `/uniform/football/getUniformMatchResultV1.qry` | `matchBeginDate & matchEndDate & leagueId & pageSize & pageNo & isFix=0 & matchPage=1 & pcOrWap=1` | 按比赛日区间的历史比赛与赛果（`scripts/fetch_history.py` 用） |
 
 响应外层：`success`、`errorCode`（成功为 `"0"`）、`errorMessage`、`emptyFlag`、`value`。
 比赛在 `value.matchInfoList[].subMatchList[]`，外层每组带 `businessDate`（竞彩销售日）。
@@ -29,6 +30,21 @@
 | 比分奖金 | `crs` 中形如 `s02s01` 的键（主 2 客 1） | `s1sh / s1sd / s1sa` 是胜其他/平其他/负其他；以 `f` 结尾的键是变化标记，都不用 |
 
 奖金数值都是字符串。
+
+## 历史赛果接口（uniform-result）
+
+- 2026-12-05 观察：`pageSize` 实测上限 100（传 200 也按 100 返回），按月翻页即可
+  （一个月约 250–680 场、最多 7 页），比赛在 `value.matchResult[]`，总数在 `value.total/pages`。
+- 每场的字段：队名 `allHomeTeam/allAwayTeam`（全称）与 `homeTeam/awayTeam`（简称，与在售接口的
+  `homeTeamAbbName` 同串）、`homeTeamId/awayTeamId`、赛事 `leagueName`（全称）与 `leagueNameAbbr`（简称）、
+  胜平负奖金 `h/d/a` 与让球线 `goalLine`、编号 `matchNumStr`、比赛日 `matchDate`。
+- 赛果：`sectionsNo999` 是 90 分钟全场比分（如 `"3:2"`），`sectionsNo1` 是半场比分；
+  `winFlag` 是 H/D/A（未开单固的场次可能为空串，比分仍在）。取消或未完赛的场次没有比分，
+  按 `sectionsNo999` 缺失过滤即可。
+- 这个接口一次请求就能拿到一段日期的全部比赛（含比分），不需要像 `getFixedBonusV1`
+  那样逐场请求——lottery_lab 的按日全量回填要走逐场接口，本 skill 的采集只走这个列表接口，
+  请求量小两个数量级。
+- 比分口径与竞彩比分玩法一致：90 分钟含补时，不含加时/点球。
 
 ## 访问限制与拦截
 
@@ -65,4 +81,5 @@ python scripts/predict.py --from-file 保存的文件.json
    - 奖金：`_pool`（奖金所在位置）和 `_parse_crs`（比分键的格式）。
 3. 把这份响应放进 `tests/fixtures/`，在 `tests/test_skill.py` 里加一条断言，运行
    `python -m unittest discover -s tests`。
-4. 官方赛事改名或新增时，更新 `data/league_aliases.json`。
+4. 官方赛事改名导致联赛对不上时，重跑 `python scripts/build_model.py` 用新数据重建 `data/model.json`
+   （联赛表直接来自历史库，不需要手工别名映射）。

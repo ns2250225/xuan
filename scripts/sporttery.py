@@ -14,6 +14,7 @@ import json
 import os
 import random
 import re
+import ssl
 import tempfile
 import time
 import urllib.error
@@ -116,6 +117,20 @@ def looks_blocked(status: int, content_type: str, body: bytes) -> bool:
     return status in BLOCK_STATUS or "html" in (content_type or "").lower() or head.startswith((b"<!doctype", b"<html"))
 
 
+def _ssl_contexts() -> tuple[Any, Any]:
+    """默认 SSL 上下文，以及 certifi 可用时的备用上下文（python.org 版 Python 常缺系统根证书）。"""
+    default = ssl.create_default_context()
+    try:
+        import certifi
+        fallback = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        fallback = None
+    return default, fallback
+
+
+_SSL_DEFAULT, _SSL_FALLBACK = _ssl_contexts()
+
+
 def http_get(url: str) -> tuple[int, str, bytes, dict]:
     """发一次请求，返回 (状态码, Content-Type, 正文, 响应头)。HTTP 错误码不抛异常。"""
     headers = {
@@ -125,12 +140,22 @@ def http_get(url: str) -> tuple[int, str, bytes, dict]:
         "Accept-Encoding": "gzip",
         "Referer": "https://www.sporttery.cn/",
     }
-    req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=_SSL_DEFAULT) as resp:
             status, hdrs, body = resp.status, resp.headers, resp.read()
     except urllib.error.HTTPError as err:
         status, hdrs, body = err.code, err.headers, err.read()
+    except urllib.error.URLError as err:
+        # 证书校验失败（python.org 版 Python 常缺系统根证书）时用 certifi 重试一次；其他网络错误照常上抛
+        if _SSL_FALLBACK is None or not isinstance(getattr(err, "reason", None), ssl.SSLCertVerificationError):
+            raise
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT, context=_SSL_FALLBACK) as resp:
+                status, hdrs, body = resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as err2:
+            status, hdrs, body = err2.code, err2.headers, err2.read()
     if (hdrs.get("Content-Encoding") or "").lower() == "gzip" or body[:2] == b"\x1f\x8b":
         try:
             body = gzip.decompress(body)

@@ -5,6 +5,7 @@
     python predict.py --out report.md         # 同时写入文件
     python predict.py --date 2026-12-03       # 只看某个竞彩销售日
     python predict.py --league 英超 --match 周四002
+    python predict.py --market-hint           # 方向改由官方胜平负赔率决定（非玄学）
     python predict.py --format json           # 给程序或其他 agent 读取
     python predict.py --from-file saved.json  # 用浏览器另存的官方 JSON（接口被拦截时）
 
@@ -47,13 +48,20 @@ def build(args: argparse.Namespace) -> dict:
             continue
         if args.match and args.match not in (m["num"], m["match_id"]):
             continue
-        pred = model.predict(kickoff.date(), m["home"], m["away"], (m["league"], m["league_full"]), args.topk)
+        hint = None
+        if args.market_hint and m["had"]:
+            h, d, a = m["had"]["h"], m["had"]["d"], m["had"]["a"]
+            hint = min(range(3), key=lambda i: (h, d, a)[i])
+        pred = model.predict(kickoff.date(), m["home"], m["away"], (m["league"], m["league_full"]),
+                             args.topk, direction_hint=hint)
         rows.append({**m, "prediction": pred, "market_top": market_top(m["crs"], args.topk)})
     if args.limit:
         rows = rows[: args.limit]
     notes = list(data["notes"])
     if started:
         notes.append(f"{started} 场比赛已过开赛时间，未列入（--include-started 可保留）")
+    if args.market_hint:
+        notes.append("已开启 --market-hint：方向改由官方胜平负赔率最低项决定，不再是纯玄学断语")
     return {
         "generated_at": now.isoformat(timespec="seconds"), "source": data["source"], "fetched_at": data["fetched_at"],
         "stale": data["stale"], "notes": notes, "topk": args.topk, "matches": rows,
@@ -74,6 +82,8 @@ def main() -> int:
     ap.add_argument("--refresh", action="store_true", help="忽略缓存，重新请求官方接口")
     ap.add_argument("--cache-ttl", type=float, default=600, help="缓存有效期（秒，默认 600）")
     ap.add_argument("--include-started", action="store_true", help="保留已过开赛时间的比赛")
+    ap.add_argument("--market-hint", action="store_true",
+                    help="断语方向改用官方胜平负赔率最低项（非玄学，回测见 references/backtest.md）")
     ap.add_argument("--dump-raw", help="把官方接口原始响应保存到该文件")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):
