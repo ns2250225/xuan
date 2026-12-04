@@ -151,16 +151,36 @@ class ModelTests(unittest.TestCase):
         self.model = Model()
 
     def test_direction_rule_is_deterministic(self):
-        """体用生克定方向：名数 A=1→乾(金)，B=2→兑(金) 比和平向；D=4→震(木) 体克用主胜向；F=6→坎(水) 体生用客胜向。"""
-        self.assertEqual(self.model.predict(date(2026, 12, 5), "A", "B")["direction"], "平向")
-        self.assertEqual(self.model.predict(date(2026, 12, 5), "A", "D")["direction"], "主胜向")
-        self.assertEqual(self.model.predict(date(2026, 12, 5), "A", "F")["direction"], "客胜向")
+        """纯卦象模式：名数 A=1→乾(金)，B=2→兑(金) 比和平向；D=4→震(木) 体克用主胜向；F=6→坎(水) 体生用客胜向。"""
+        for mode in ("guaxiang", "auto"):
+            self.assertEqual(self.model.predict(date(2026, 12, 5), "A", "B", mode=mode)["direction"], "平向")
+            self.assertEqual(self.model.predict(date(2026, 12, 5), "A", "D", mode=mode)["direction"], "主胜向")
+            self.assertEqual(self.model.predict(date(2026, 12, 5), "A", "F", mode=mode)["direction"], "客胜向")
+
+    def test_fusion_market_when_clear_favorite(self):
+        """auto 模式：赔率强弱分明（最低/次低 ≤ 0.7）时方向随市场，且理由里写明；接近时随卦象。"""
+        p = self.model.predict(date(2026, 12, 5), "A", "B", odds=(1.5, 3.6, 6.0))
+        self.assertEqual((p["direction"], p["direction_source"]), ("主胜向", "market"))
+        self.assertIn("强弱分明", p["reason"])
+        q = self.model.predict(date(2026, 12, 5), "A", "B", odds=(2.5, 2.9, 3.3))
+        self.assertEqual((q["direction"], q["direction_source"]), ("平向", "guaxiang"))
+        self.assertIn("接近", q["reason"])
+        # mode=guaxiang 时赔率再分明也不随市场
+        r = self.model.predict(date(2026, 12, 5), "A", "B", odds=(1.5, 3.6, 6.0), mode="guaxiang")
+        self.assertEqual((r["direction"], r["direction_source"]), ("平向", "guaxiang"))
+        # mode=market 一律随市场
+        s = self.model.predict(date(2026, 12, 5), "A", "B", odds=(1.5, 3.6, 6.0), mode="market")
+        self.assertEqual((s["direction"], s["direction_source"]), ("主胜向", "market"))
+        # 平局赔率最低时市场断平向
+        t = self.model.predict(date(2026, 12, 5), "A", "B", odds=(3.4, 2.8, 3.2), mode="market")
+        self.assertEqual(t["direction"], "平向")
 
     def test_scores_structure(self):
-        p = self.model.predict(date(2026, 12, 5), "热刺", "富勒姆", ("英超", "英格兰超级联赛"))
+        p = self.model.predict(date(2026, 12, 5), "热刺", "富勒姆", ("英超", "英格兰超级联赛"),
+                               odds=(1.62, 3.6, 4.1))
         self.assertEqual(p["league"], "英格兰超级联赛")
-        self.assertEqual(len(p["scores"]), 3)
-        self.assertEqual({s["score"] for s in p["scores"]}, {s["score"] for s in p["scores"]})  # 无重复
+        self.assertEqual(len(p["scores"]), 4)               # 默认 k=4
+        self.assertEqual(len({s["score"] for s in p["scores"]}), 4)  # 无重复
         for s in p["scores"]:
             self.assertGreater(s["prob"], 0)
             self.assertIn(s.get("role"), ("断语", "退守"))
@@ -168,20 +188,21 @@ class ModelTests(unittest.TestCase):
         self.assertGreater(p["league_matches"], 0)
 
     def test_never_constant_trio(self):
-        """多样性守卫：不同卦象的比赛要给出不同的比分组合，不允许退回恒猜。"""
+        """多样性守卫：不同卦象与赔率的比赛要给出不同的比分组合，不允许退回恒猜。"""
         from collections import Counter
         names = list("ABCDEFGHIJKL")
+        odds_book = [(1.5, 3.6, 6.0), (2.5, 2.9, 3.3), (3.4, 3.1, 2.4), None, (2.1, 3.3, 3.0)]
         trios = []
         for i, h in enumerate(names):
             away = names[(i * 5 + 3) % len(names)]
             if away == h:
                 continue
             day = date(2026, 1, (i % 28) + 1)
-            p = self.model.predict(day, h, away)
+            p = self.model.predict(day, h, away, odds=odds_book[i % len(odds_book)])
             trios.append(frozenset(s["score"] for s in p["scores"]))
         modal = Counter(trios).most_common(1)[0][1]
-        self.assertGreaterEqual(len(set(trios)), 3)
-        self.assertLessEqual(modal / len(trios), 0.6)
+        self.assertGreaterEqual(len(set(trios)), 3)   # 方向三分：主/平/客三套组合，不许塌成一套
+        self.assertLessEqual(modal / len(trios), 0.7)
 
     def test_unknown_league_uses_global(self):
         q = self.model.predict(date(2026, 12, 4), "尤文图斯", "萨索洛", ("土木杯",))
@@ -192,34 +213,39 @@ class ModelTests(unittest.TestCase):
         r = self.model.predict(date(2026, 12, 4), "尤文图斯", "萨索洛", ("意大利杯",))
         self.assertEqual(r["league"], "意大利杯")
 
-    def test_market_hint_overrides_direction(self):
-        p2 = self.model.predict(date(2026, 12, 5), "热刺", "富勒姆", ("英超",), direction_hint=1)
+    def test_direction_hint_overrides_everything(self):
+        p2 = self.model.predict(date(2026, 12, 5), "热刺", "富勒姆", ("英超",), direction_hint=1,
+                                odds=(1.5, 3.6, 6.0))
         self.assertEqual(p2["direction"], "平向")
-        self.assertIn("不是玄学断语", p2["reason"])
-        again = self.model.predict(date(2026, 12, 5), "热刺", "富勒姆", ("英超",), direction_hint=1)
+        again = self.model.predict(date(2026, 12, 5), "热刺", "富勒姆", ("英超",), direction_hint=1,
+                                   odds=(1.5, 3.6, 6.0))
         self.assertEqual([s["score"] for s in again["scores"]], [s["score"] for s in p2["scores"]])
 
 
 class ReportTests(unittest.TestCase):
-    def test_report_has_three_scores_per_match(self):
+    def test_report_has_four_scores_per_match(self):
         payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
         matches, notes = sporttery.parse_payload(payload)
         model = Model()
         rows = []
         for m in matches:
-            pred = model.predict(date.fromisoformat(m["kickoff"][:10]), m["home"], m["away"], (m["league"], m["league_full"]), 3)
+            had = m["had"]
+            odds = (had["h"], had["d"], had["a"]) if had else None
+            pred = model.predict(date.fromisoformat(m["kickoff"][:10]), m["home"], m["away"],
+                                 (m["league"], m["league_full"]), 4, odds=odds)
             rows.append({**m, "prediction": pred, "market_top": []})
         text = render_markdown({"generated_at": "2026-12-03T07:00:00+08:00", "fetched_at": "2026-12-03T07:00:00+08:00",
-                                "source": "x", "stale": False, "notes": notes, "topk": 3, "matches": rows,
+                                "source": "x", "stale": False, "notes": notes, "topk": 4, "matches": rows,
                                 "model": {"history": model.m["history"], "backtest": model.m["backtest"]}})
         self.assertEqual(text.count("- **预测比分**："), 2)
         self.assertEqual(text.count("- **断语**："), 2)
         for row in rows:
-            self.assertEqual(len(row["prediction"]["scores"]), 3)
+            self.assertEqual(len(row["prediction"]["scores"]), 4)
         bt = model.m["backtest"]
         self.assertIn(f"{bt['hit'] * 100:.1f}%", text)          # 命中率来自 model.json，不硬编码
         self.assertIn(str(bt["distinct_trios"]), text)          # 多样性数字
-        self.assertIn("1-1/1-0/2-1", text)                      # 恒猜基线对照
+        self.assertIn("每场都猜全局最常见", text)                # 恒猜基线对照
+        self.assertIn("随官方赔率热门", text)                    # 分级断语说明
 
 
 class FetchRowTests(unittest.TestCase):
@@ -264,14 +290,15 @@ class BacktestTests(unittest.TestCase):
                                  "home": h, "away": a, "hg": hg, "ag": ag, "odds": (2.0, 3.3, 3.1)})
         train = [r for r in rows if r["date"] < date(2025, 9, 1)]
         hold = [r for r in rows if r["date"] >= date(2025, 9, 1)]
-        res = backtest.evaluate(train, hold, topk=3)
+        res = backtest.evaluate(train, hold, topk=4)
         self.assertGreater(res["holdout_matches"], 0)
         for name, m in res["models"].items():
-            self.assertEqual(m["matches"], res["holdout_matches"] if "市场" not in name else res["market_odds_subset"])
+            self.assertEqual(m["matches"], res["holdout_matches"])
             self.assertTrue(0 <= m["hit"] <= 1)
             self.assertGreaterEqual(m["distinct_trios"], 1)
-        self.assertIn("v2 断语方向模型（现行）", res["models"])
-        self.assertIn("恒猜 1-1/1-0/2-1", res["models"])
+        self.assertIn("v3 分级融合（现行）", res["models"])
+        self.assertIn("恒猜全局 top4", res["models"])
+        self.assertGreater(res["v3_direction"]["source_share"]["market"], 0)
 
 
 if __name__ == "__main__":

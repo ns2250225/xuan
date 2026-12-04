@@ -1,8 +1,11 @@
-"""查表模型 v2：体用生克断方向，方向内的历史比分分布（联赛收缩到全局）给比分。
+"""查表模型 v3：分级断语——赔率强弱分明时方向随市场，势均力敌时随体用生克；方向内按历史分布给比分。
 
-断语结构（古法框架 + 历史分布定比分）：
-1. 体用生克断方向：主队为体。比和→平向；用生体/体克用→主胜向；体生用/用克体→客胜向。
-   这是排盘参与断语的部分——不是拟合出来的，而是梅花易数「体用定吉凶」的古法。
+断语结构（分级融合 + 历史分布定比分）：
+1. 断方向（分级）：
+   - 官方胜平负赔率强弱分明（最低赔率 / 次低赔率 ≤ fusion_ratio，约七成场次）→ 方向随市场热门；
+   - 赔率接近或未开售 → 方向随卦象：主队为体，比和平向，用生体/体克用主胜向，体生用/用克体客胜向。
+   回测依据：赔率是历史数据里唯一有信号的东西（市场方向 > 恒猜 > 纯卦象）；分级融合在跑赢恒猜
+   的同时保住了断语多样性，两窗验证见 references/backtest.md。
 2. 方向内定比分：方向表是**按实际赛果方向**统计的比分分布（主胜场的 1-0/2-1/2-0…、
    平局的 1-1/0-0…、客胜场的 0-1/1-2/0-2…）。断出方向后，取该联赛该方向的历史比分分布
    （按 m_league 向全局同方向分布收缩）的前 k-1 个比分；最后一手取「全局最可能且未入选」
@@ -38,6 +41,7 @@ DIR_REASONS = {
     3: "体克用，主队克客得势",
     4: "用克体，主队受克",
 }
+FUSION_RATIO = 0.7   # 最低赔率/次低赔率 ≤ 0.7 视为强弱分明，方向随市场（选型见 references/backtest.md）
 
 
 def score_index(hg: int, ag: int) -> int:
@@ -130,16 +134,53 @@ def build_tables(rows: list[dict], *, m_league: float = 120, m_score: float = 30
     return tables
 
 
+def _decide_direction(tiyong: int, odds: tuple | None, mode: str,
+                      fusion_ratio: float) -> tuple[int, str, str]:
+    """分级断语：返回 (方向, 断语理由, 方向来源)。odds 是 (胜, 平, 负) 赔率。
+
+    - mode=market：赔率齐全就随市场；
+    - mode=auto：赔率齐全且最低/次低 ≤ fusion_ratio（强弱分明）时随市场，否则随卦象；
+    - mode=guaxiang：一律随卦象。
+    来源：market / guaxiang。
+    """
+    odds_text = "/".join(f"{o:.2f}" for o in odds) if odds else ""
+    market_dir = None
+    ratio = None
+    if odds and all(o > 0 for o in odds):
+        market_dir = min(range(3), key=lambda i: odds[i])
+        ordered = sorted(odds)
+        ratio = ordered[0] / ordered[1] if ordered[1] > 0 else 1.0
+
+    if mode == "guaxiang":
+        return TIYONG_DIR[tiyong], f"卦象断：{DIR_REASONS[tiyong]}", "guaxiang"
+    if mode == "market" and market_dir is not None:
+        return market_dir, f"方向随市场热门（{odds_text}，--direction-mode market）", "market"
+    if market_dir is not None and ratio <= fusion_ratio:
+        return market_dir, f"赔率 {odds_text}，强弱分明，方向随市场热门", "market"
+    if odds:
+        return TIYONG_DIR[tiyong], f"赔率 {odds_text} 接近，卦象断：{DIR_REASONS[tiyong]}", "guaxiang"
+    return TIYONG_DIR[tiyong], f"暂无赔率数据，卦象断：{DIR_REASONS[tiyong]}", "guaxiang"
+
+
 def predict_with_tables(tables: dict, day: date, home: str, away: str,
-                        league_names: tuple[str, ...] = (), k: int = 3,
-                        direction_hint: int | None = None) -> dict:
-    """对一场比赛给 k 个比分。direction_hint 非 None 时以它代替体用断的方向（对照实验用）。"""
+                        league_names: tuple[str, ...] = (), k: int = 4,
+                        direction_hint: int | None = None,
+                        odds: tuple | None = None,
+                        mode: str = "auto") -> dict:
+    """对一场比赛给 k 个比分。
+
+    - direction_hint 非 None 时直接用它作方向（对照实验用），不走分级断语；
+    - odds 为 (胜, 平, 负) 赔率，mode 见 _decide_direction；
+    - 返回的 direction_source 标明方向来源：market / guaxiang / hint。
+    """
     pan = paipan(day, home, away)
-    d = TIYONG_DIR[pan["feats"]["tiyong"]] if direction_hint is None else direction_hint
-    if direction_hint is None:
-        reason = DIR_REASONS[pan["feats"]["tiyong"]] + "，取该方向历史最常见的比分"
+    ratio = tables.get("fusion_ratio", FUSION_RATIO)
+    if direction_hint is not None:
+        d = direction_hint
+        source = "hint"
+        reason = "方向由调用方指定（对照实验用）"
     else:
-        reason = "方向来自官方胜平负赔率最低项（--market-hint），不是玄学断语"
+        d, reason, source = _decide_direction(pan["feats"]["tiyong"], odds, mode, ratio)
     m_league, m_score = tables["m_league"], tables["m_score"]
     g, lgs = tables["global"], tables["leagues"]
 
@@ -174,6 +215,7 @@ def predict_with_tables(tables: dict, day: date, home: str, away: str,
     return {
         "scores": picks[:k],
         "direction": DIR_NAMES[d],
+        "direction_source": source,
         "reason": reason,
         "league": league, "dir_matches": dir_n, "league_matches": league_n,
         "paipan": pan["text"],
@@ -181,12 +223,12 @@ def predict_with_tables(tables: dict, day: date, home: str, away: str,
 
 
 class Model:
-    """线上用：加载 data/model.json（v2 结构）并预测。"""
+    """线上用：加载 data/model.json（v3 结构）并预测。"""
 
     def __init__(self, model_path: Path | None = None):
         self.m = json.loads((model_path or DATA / "model.json").read_text(encoding="utf-8"))
         if self.m.get("schema") != 2:
-            raise ValueError("model.json 不是 v2 结构，请用 scripts/build_model.py 重新生成")
+            raise ValueError("model.json 不是 v2+ 结构，请用 scripts/build_model.py 重新生成")
 
     def resolve_league(self, *names: str) -> str | None:
         wanted = {(n or "").strip() for n in names if n}
@@ -196,6 +238,9 @@ class Model:
         return None
 
     def predict(self, day: date, home: str, away: str,
-                league_names: tuple[str, ...] = (), k: int = 3,
-                direction_hint: int | None = None) -> dict:
-        return predict_with_tables(self.m, day, home, away, league_names, k, direction_hint)
+                league_names: tuple[str, ...] = (), k: int = 4,
+                direction_hint: int | None = None,
+                odds: tuple | None = None,
+                mode: str = "auto") -> dict:
+        return predict_with_tables(self.m, day, home, away, league_names, k,
+                                   direction_hint=direction_hint, odds=odds, mode=mode)

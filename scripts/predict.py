@@ -1,11 +1,11 @@
-"""竞彩足球玄学比分预测：取官方在售比赛 → 排盘 → 每场给出 3 个比分 → 输出分析报告。
+"""竞彩足球玄学比分预测：取官方在售比赛 → 排盘 → 分级断语给每场 4 个比分 → 输出分析报告。
 
 用法（在任意目录运行，只需要 Python 3.9+，无第三方依赖）：
     python predict.py                         # 全部在售比赛，Markdown 报告输出到终端
     python predict.py --out report.md         # 同时写入文件
     python predict.py --date 2026-12-03       # 只看某个竞彩销售日
     python predict.py --league 英超 --match 周四002
-    python predict.py --market-hint           # 方向改由官方胜平负赔率决定（非玄学）
+    python predict.py --direction-mode guaxiang   # 纯卦象方向（默认 auto＝赔率分明随市场）
     python predict.py --format json           # 给程序或其他 agent 读取
     python predict.py --from-file saved.json  # 用浏览器另存的官方 JSON（接口被拦截时）
 
@@ -48,20 +48,18 @@ def build(args: argparse.Namespace) -> dict:
             continue
         if args.match and args.match not in (m["num"], m["match_id"]):
             continue
-        hint = None
-        if args.market_hint and m["had"]:
-            h, d, a = m["had"]["h"], m["had"]["d"], m["had"]["a"]
-            hint = min(range(3), key=lambda i: (h, d, a)[i])
+        had = m["had"]
+        odds = (had["h"], had["d"], had["a"]) if had else None
         pred = model.predict(kickoff.date(), m["home"], m["away"], (m["league"], m["league_full"]),
-                             args.topk, direction_hint=hint)
+                             args.topk, odds=odds, mode=args.direction_mode)
         rows.append({**m, "prediction": pred, "market_top": market_top(m["crs"], args.topk)})
     if args.limit:
         rows = rows[: args.limit]
     notes = list(data["notes"])
     if started:
         notes.append(f"{started} 场比赛已过开赛时间，未列入（--include-started 可保留）")
-    if args.market_hint:
-        notes.append("已开启 --market-hint：方向改由官方胜平负赔率最低项决定，不再是纯玄学断语")
+    if args.direction_mode != "auto":
+        notes.append(f"断语方向模式：{args.direction_mode}（默认 auto＝赔率强弱分明随市场、势均力敌随卦象）")
     return {
         "generated_at": now.isoformat(timespec="seconds"), "source": data["source"], "fetched_at": data["fetched_at"],
         "stale": data["stale"], "notes": notes, "topk": args.topk, "matches": rows,
@@ -70,20 +68,21 @@ def build(args: argparse.Namespace) -> dict:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="竞彩足球玄学比分预测（每场 3 个比分）")
+    ap = argparse.ArgumentParser(description="竞彩足球玄学比分预测（分级断语，每场 4 个比分）")
     ap.add_argument("--date", help="只看该竞彩销售日 YYYY-MM-DD")
     ap.add_argument("--league", help="只看该赛事，如 英超")
     ap.add_argument("--match", help="只看该场，如 周四002 或官方 matchId")
     ap.add_argument("--limit", type=int, help="最多输出多少场")
-    ap.add_argument("--topk", type=int, default=3, choices=range(1, 6), help="每场预测几个比分（默认 3）")
+    ap.add_argument("--topk", type=int, default=4, choices=range(1, 6), help="每场预测几个比分（默认 4）")
     ap.add_argument("--format", choices=("md", "json"), default="md")
     ap.add_argument("--out", help="把报告写入该文件")
     ap.add_argument("--from-file", help="不联网，读取已保存的官方接口 JSON")
     ap.add_argument("--refresh", action="store_true", help="忽略缓存，重新请求官方接口")
     ap.add_argument("--cache-ttl", type=float, default=600, help="缓存有效期（秒，默认 600）")
     ap.add_argument("--include-started", action="store_true", help="保留已过开赛时间的比赛")
-    ap.add_argument("--market-hint", action="store_true",
-                    help="断语方向改用官方胜平负赔率最低项（非玄学，回测见 references/backtest.md）")
+    ap.add_argument("--direction-mode", choices=("auto", "guaxiang", "market"), default="auto",
+                    help="方向来源：auto＝赔率强弱分明随市场、势均力敌随卦象（默认）；"
+                         "guaxiang＝纯卦象；market＝一律随赔率")
     ap.add_argument("--dump-raw", help="把官方接口原始响应保存到该文件")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):

@@ -38,16 +38,21 @@ def render_markdown(r: dict) -> str:
         out.append(f"- 注意：{note}")
     out += ["", "## 先看这个", ""]
     if k == bt.get("topk"):
-        const = bt.get("baselines", {}).get("恒猜 1-1/1-0/2-1")
+        const_key = next((key for key in bt.get("baselines", {}) if key.startswith("恒猜")), None)
+        const = bt["baselines"].get(const_key) if const_key else None
+        share = bt.get("source_share", {})
         lines = [
-            f"- 本模型在 {bt['holdout_from']} 之后 {bt['holdout_matches']} 场留出比赛上的"
-            f"三比分命中率约为 **{_pct(bt['hit'])}**"
-            + (f"，“每场都猜 1-1/1-0/2-1”是 {_pct(const)}" if const is not None else "") + "；",
-            f"- 多样性：留出期共给出 {bt['distinct_trios']} 种不同的三比分组合，最高频的组合占 "
-            f"{bt['modal_share']:.0%}——断语方向不同，比分就不同，不再是旧版“每场都给同样三个比分”。",
+            f"- 本模型在 {bt['holdout_from']} 之后 {bt['holdout_matches']} 场验证比赛上，"
+            f"每场 {k} 个比分的命中率约为 **{_pct(bt['hit'])}**"
+            + (f"，每场都猜全局最常见 {k} 比分是 {_pct(const)}" if const is not None else "") + "；",
+            f"- 断语方向：强弱分明的比赛随官方赔率热门"
+            + (f"（约 {share.get('market', 0):.0%} 场）" if share else "")
+            + "，势均力敌的比赛随体用生克——前者有信号，后者是玄学；",
+            f"- 多样性：验证期共给出 {bt['distinct_trios']} 种不同的比分组合，最高频的组合占 "
+            f"{bt['modal_share']:.0%}，不再是每场都给同样几个比分。",
         ]
         out += lines
-        out.append("- 体用生克只是把比赛分成三个方向、再配各方向的历史常见比分，回测没有显示预测能力，请把断语当作娱乐。")
+        out.append("- 玄学部分没有可测量的预测能力，命中率提升全部来自官方赔率；请把卦象部分当作娱乐，理性购彩。")
     else:
         out.append(f"- 回测只验证过每场 {bt['topk']} 个比分的用法；本次每场 {k} 个比分，命中率未单独回测。")
     out.append("- 比分指 90 分钟含补时的赛果，不含加时和点球。理性购彩，量力而行。")
@@ -82,7 +87,7 @@ def render_markdown(r: dict) -> str:
             f"- 主队 {m['home']}：{pan['主队']}",
             f"- 客队 {m['away']}：{pan['客队']}",
             f"- 卦象：{pan['本卦']}；变卦{pan['变卦']}；体用{pan['体用']}",
-            f"- **断语**：{p['direction']}——{p['reason'].split('，')[0]}",
+            f"- **断语**：{p['direction']}——{p['reason']}",
             "- **预测比分**：" + "，".join(f"{s['score']}（{_pct(s['prob'])}）" for s in p["scores"]),
         ]
         if p["league"]:
@@ -97,13 +102,14 @@ def render_markdown(r: dict) -> str:
         "",
         "## 方法与局限",
         "",
-        "- 断语：主队为体，与客队（用）的体用生克定方向——比和断平，用生体/体克用断主胜，体生用/用克体断客胜；"
-        "比分取同联赛同方向的历史最常见比分（向全局收缩），另配一手全局最稳比分作退守。",
+        "- 分级断语：官方赔率最低/次低 ≤ 0.7（强弱分明，约七成场次）→ 方向随市场热门；"
+        "赔率接近或未开售 → 主队为体、客队为用，比和断平，用生体/体克用断主胜，体生用/用克体断客胜。",
+        "- 比分：方向内取同联赛该方向实际赛果的历史最常见比分（向全局收缩），另配一手全局最稳比分作退守。",
         f"- 历史库：{hist['matches']} 场（{hist['first']} 至 {hist['last']}），覆盖 {len(hist['leagues'])} 项赛事，"
         "队名为官方中文名，与线上排盘同源（采集脚本 scripts/fetch_history.py，lottery_lab 同源数据）。",
-        f"- 回测：{bt['holdout_from']} 之后 {bt['holdout_matches']} 场留出比赛，命中率 {_pct(bt['hit'])}，"
-        f"{bt['distinct_trios']} 种比分组合；基线与细节见 references/backtest.md。",
-        "- 体用生克断方向在回测中没有可测量的预测能力；本技能是玄学娱乐，不构成购彩建议。",
+        f"- 回测：选型与验证分窗（防过拟合），{bt['holdout_from']} 之后 {bt['holdout_matches']} 场验证比赛上命中率 "
+        f"{_pct(bt['hit'])}，{bt['distinct_trios']} 种比分组合；基线与细节见 references/backtest.md。",
+        "- 卦象断方向在回测中没有可测量的预测能力，命中率提升全部来自官方赔率；本技能是玄学娱乐，不构成购彩建议。",
         "- 官方比分奖金最低三项只是把官方数据原样排序，供对照，不是本模型的输出。",
     ]
     return "\n".join(out)
